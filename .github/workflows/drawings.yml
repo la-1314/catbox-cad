@@ -1,0 +1,87 @@
+name: Build Drawings (DXF / PDF / DWG)
+
+# 每次改动 catbox.lsp 或生成脚本, 自动出图并发布到 Release。
+# 发布规则:
+#   - push 到 main  -> 覆盖更新 tag `drawings-latest` 的 Release
+#   - push tag v*   -> 发布会话对应的 Release (带版本号, 归档用)
+#   - 手动运行      -> 同 main
+on:
+  push:
+    branches: [main]
+    paths:
+      - "catbox.lsp"
+      - "tools/**"
+      - ".github/workflows/drawings.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet ezdxf matplotlib
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake build-essential
+
+      # catbox.lsp 被 tools/lispkit.py (迷你 AutoLISP 解释器) 直接执行,
+      # entmake 出来的图元写进 DXF, 再按 4 张 A4 1:1 渲染成 PDF。
+      - name: Generate DXF + PDF
+        run: python tools/build_catbox.py --lsp catbox.lsp --outdir dist
+
+      # DWG 不是开放格式, 只能借助 LibreDWG 的 dwgwrite 做 DXF -> DWG(r2000)。
+      # 该步骤失败不阻塞 Release: 至少有 DXF/PDF, 或者后续用 CAD 另存 DWG。
+      - name: Build LibreDWG (dwgwrite)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
+          cmake -S .dwg-src -B .dwg-src/build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_FLAGS="-Wno-error" \
+                -DBUILD_SHARED_LIBS=OFF
+          cmake --build .dwg-src/build -j"$(nproc)" --target dwgwrite
+
+      - name: Convert DXF to DWG
+        continue-on-error: true
+        run: |
+          DWGWRITE=.dwg-src/build/programs/dwgwrite
+          "$DWGWRITE" -y -o dist/catbox.dwg dist/catbox.dxf \
+            || "$DWGWRITE" -o dist/catbox.dwg dist/catbox.dxf
+          test -s dist/catbox.dwg
+
+      - name: Show result
+        run: ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catbox-drawings
+          path: dist/
+
+      - name: Publish to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'drawings-latest' }}
+          name: Catbox drawings ${{ github.ref_name }}
+          body: |
+            由 `catbox.lsp` 自动生成的施工图:
+            - `catbox.dxf` — CAD 源图 (4 张 A4, 1:1, 单位 mm, 图层 CUT/ENGRAVE/DRILL/TEXT/A4_FRAME)
+            - `catbox.pdf` — 直接 1:1 打印用 (A4, 4 页)
+            - `catbox.dwg` — LibreDWG 转换的 DWG (AutoCAD 2000 格式, 若打不开请用 DXF)
+          files: |
+            dist/catbox.dxf
+            dist/catbox.pdf
+            dist/catbox.dwg
+          fail_on_unmatched_files: false
+          make_latest: true

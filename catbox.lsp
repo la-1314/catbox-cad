@@ -15,6 +15,8 @@
 ;;;     *error* 出错自动还原 OSMODE/CMDECHO/CLAYER; 图纸单位设为毫米(INSUNITS=4)。
 ;;;  8. v3: 猫尾改为可旋转(方案A 摩擦转轴) - P12 榫头改 D34 转盘+D5.3 轴孔,
 ;;;     P13 透榫眼改 D5.3 轴孔(中心距板底52mm, 离桌13.7mm), 加五金标注。
+;;;  9. 修复: mk-poly 的 42(bulge) 组码必须逐顶点紧跟 10 组码, 原来整体塞在
+;;;     末尾导致所有圆弧段丢失(S 形尾巴退化成折线)。
 ;;; =========================================================================
 
 (defun c:CATBOX (/ *error* old_osmode old_cmdecho old_clayer)
@@ -68,18 +70,29 @@
     )
   )
 
-  ;; 多段线: pts = ((x y) 或 (x y bulge) ...), closed = T/nil
-  (defun mk-poly (lay pts closed / n)
-    (setq n (length pts))
+  ;; 多段线: pts = ((x y) 直线 或 (x y bulge) 圆弧段), closed = T/nil
+  ;; 注意: 组码 42(bulge) 必须紧跟对应顶点的组码 10, 不能整体放在末尾,
+  ;;       否则圆弧段会全部丢失(猫尾 S 形会变成折线)。
+  (defun mk-poly (lay pts closed / vtx)
+    (setq vtx
+      (apply 'append
+        (mapcar '(lambda (p)
+                   (list (cons 10 (list (car p) (cadr p)))
+                         (cons 42 (if (caddr p) (caddr p) 0.0)))
+                 )
+                pts
+        )
+      )
+    )
     (entmake (append
                (list '(0 . "LWPOLYLINE")
                      '(100 . "AcDbEntity")
                      (cons 8 lay)
                      '(100 . "AcDbPolyline")
-                     (cons 90 n)
+                     (cons 90 (length pts))
                      (cons 70 (if closed 1 0))
                )
-               (mapcar '(lambda (p) (cons 10 p)) pts)
+               vtx
              )
     )
   )
@@ -304,8 +317,8 @@
     (mk-cross (+ 470.0 (* 8.0 (/ (- cy 30.0) 106.5)) 4.0) cy)
     (mk-cross (- 576.0 (* 8.0 (/ (- cy 30.0) 106.5)) 4.0) cy)
   )
-  (mk-label 470.0 24.0 "P11: Cat Front (106/90x124.5x8) x1")
-  (mk-label 470.0 19.5 "TIP: Bevel bottom edge 9.73deg to sit flush")
+  (mk-label 470.0 26.0 "P11: Cat Front (106/90x124.5x8) x1")
+  (mk-label 470.0 21.5 "TIP: Bevel bottom edge 9.73deg to sit flush")
 
   ;; [P12] S形猫尾挂钩(可旋转) @ 转轴(599,47)
   ;;  根部为 D34 转盘, 中心 D5.3 轴孔, 配 M5x30 螺栓 + 尼龙垫圈 + 翼形螺母
@@ -336,9 +349,9 @@
   (mk-circle "CUT" '(599.0 47.0) 2.65)
   (mk-label 587.0 24.0 "P12: Tail Hook (Pivot D34/D5.3) x1")
   ;; 五金与装配标注 (方案A: 摩擦转轴, 尾巴可 360 度定位)
-  (mk-label 470.0 14.0 "HW: M5x30 bolt + D16 nylon washer + wing nut")
-  (mk-label 470.0  9.5 "TIP: Counterbore bolt head from inner face, flush")
-  (mk-label 470.0  5.0 "NOTE: Rotates 360 deg; hook usable +/-60deg from H")
+  (mk-label 470.0 17.0 "HW: M5x30 bolt + D16 nylon washer + wing nut")
+  (mk-label 470.0 12.5 "TIP: Counterbore bolt head from inner face, flush")
+  (mk-label 470.0  8.0 "NOTE: Rotates 360 deg; hook usable +/-60deg from H")
   (mk-circle "ENGRAVE" '(656.0 15.0) 8.0)              ; D16 尼龙垫圈示意
 
   ;; =====================================================================
