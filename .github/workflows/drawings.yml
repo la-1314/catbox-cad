@@ -59,11 +59,13 @@ jobs:
           git clone --depth 1 --branch 0.13.3 \
             https://github.com/LibreDWG/libredwg.git .dwg-src \
             || git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
-          # 新版 gcc/glibc 会触发警告, 而项目把警告当错误; 先去掉源码里的 -Werror
+          # 新版 gcc/glibc 会触发警告, 而项目把警告当错误;
+          # 去掉源码里的 -Werror, 并用 -w 彻底关掉警告
           grep -rl -- '-Werror' .dwg-src | xargs -r sed -i 's/-Werror[^ ")]*//g'
           cmake -S .dwg-src -B .dwg-src/build \
                 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-Wno-error -Wno-builtin-macro-redefined" \
+                -DCMAKE_C_FLAGS="-w" \
+                -DCMAKE_CXX_FLAGS="-w" \
                 -DBUILD_SHARED_LIBS=OFF 2>&1 | tee dist/dwg-build.log
           cmake --build .dwg-src/build -j"$(nproc)" --target dwgwrite 2>&1 \
             | tee -a dist/dwg-build.log
