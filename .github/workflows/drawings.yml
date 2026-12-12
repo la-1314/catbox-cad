@@ -57,8 +57,10 @@ jobs:
         run: |
           set -o pipefail
           git clone --depth 1 --branch 0.13.3 \
+            --recurse-submodules --shallow-submodules \
             https://github.com/LibreDWG/libredwg.git .dwg-src \
-            || git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
+            || git clone --depth 1 --recurse-submodules --shallow-submodules \
+               https://github.com/LibreDWG/libredwg.git .dwg-src
           # 新版 gcc/glibc 会触发警告, 而项目把警告当错误;
           # 去掉源码里的 -Werror, 并用 -w 彻底关掉警告
           grep -rl -- '-Werror' .dwg-src | xargs -r sed -i 's/-Werror[^ ")]*//g'
