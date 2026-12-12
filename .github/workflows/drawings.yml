@@ -3,7 +3,7 @@ name: Build Drawings (DXF / PDF / DWG)
 # 每次改动 catbox.lsp 或生成脚本, 自动出图并发布到 Release。
 # 发布规则:
 #   - push 到 main  -> 覆盖更新 tag `drawings-latest` 的 Release
-#   - push tag v*   -> 发布会话对应的 Release (带版本号, 归档用)
+#   - push tag v*   -> 发布对应 tag 的 Release (带版本号, 归档用)
 #   - 手动运行      -> 同 main
 on:
   push:
@@ -22,6 +22,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -46,39 +47,64 @@ jobs:
       - name: Build LibreDWG (dwgwrite)
         continue-on-error: true
         run: |
-          git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
+          set -o pipefail
+          git clone --depth 1 --branch 0.13.3 \
+            https://github.com/LibreDWG/libredwg.git .dwg-src \
+            || git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
           cmake -S .dwg-src -B .dwg-src/build \
                 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-Wno-error" \
-                -DBUILD_SHARED_LIBS=OFF
-          cmake --build .dwg-src/build -j"$(nproc)" --target dwgwrite
+                -DCMAKE_C_FLAGS="-Wno-error -Wno-maybe-uninitialized -Wno-unused-function" \
+                -DBUILD_SHARED_LIBS=OFF 2>&1 | tee dist/dwg-build.log
+          cmake --build .dwg-src/build -j"$(nproc)" --target dwgwrite 2>&1 \
+            | tee -a dist/dwg-build.log
+          find .dwg-src/build -name dwgwrite -type f
 
       - name: Convert DXF to DWG
         continue-on-error: true
         run: |
-          DWGWRITE=.dwg-src/build/programs/dwgwrite
-          "$DWGWRITE" -y -o dist/catbox.dwg dist/catbox.dxf \
-            || "$DWGWRITE" -o dist/catbox.dwg dist/catbox.dxf
-          test -s dist/catbox.dwg
+          DWGWRITE=$(find .dwg-src/build -name dwgwrite -type f | head -1)
+          echo "dwgwrite = $DWGWRITE" | tee dist/dwg-convert.log
+          "$DWGWRITE" --help 2>&1 | head -20 | tee -a dist/dwg-convert.log || true
+          "$DWGWRITE" -y -o dist/catbox.dwg dist/catbox.dxf 2>&1 | tee -a dist/dwg-convert.log
+          ls -l dist
 
-      - name: Show result
-        run: ls -l dist
+      - name: Compose release notes
+        run: |
+          {
+            echo '由 `catbox.lsp` 自动生成的施工图:'
+            echo ''
+            echo '- `catbox.dxf` — CAD 源图 (4 张 A4, 1:1, 单位 mm, 图层 CUT/ENGRAVE/DRILL/TEXT/A4_FRAME)'
+            echo '- `catbox.pdf` — 直接 1:1 打印用 (A4, 4 页)'
+            echo '- `catbox.dwg` — LibreDWG 转换的 DWG (AutoCAD 2000 格式, 若打不开请用 DXF)'
+            echo ''
+            if [ -s dist/catbox.dwg ]; then
+              echo '**DWG: OK**'
+            else
+              echo '**DWG: 本次未生成** (见下方日志; 可用 CAD 打开 DXF 另存为 DWG)'
+            fi
+            echo ''
+            echo '```'
+            tail -n 25 dist/dwg-convert.log 2>/dev/null || echo '(no convert log)'
+            echo '--- build log tail ---'
+            tail -n 15 dist/dwg-build.log 2>/dev/null || echo '(no build log)'
+            echo '```'
+          } > dist/body.md
 
       - uses: actions/upload-artifact@v4
         with:
           name: catbox-drawings
-          path: dist/
+          path: |
+            dist/catbox.dxf
+            dist/catbox.pdf
+            dist/catbox.dwg
+            dist/*.log
 
       - name: Publish to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'drawings-latest' }}
           name: Catbox drawings ${{ github.ref_name }}
-          body: |
-            由 `catbox.lsp` 自动生成的施工图:
-            - `catbox.dxf` — CAD 源图 (4 张 A4, 1:1, 单位 mm, 图层 CUT/ENGRAVE/DRILL/TEXT/A4_FRAME)
-            - `catbox.pdf` — 直接 1:1 打印用 (A4, 4 页)
-            - `catbox.dwg` — LibreDWG 转换的 DWG (AutoCAD 2000 格式, 若打不开请用 DXF)
+          body_path: dist/body.md
           files: |
             dist/catbox.dxf
             dist/catbox.pdf
