@@ -43,30 +43,42 @@ jobs:
         run: python tools/build_catbox.py --lsp catbox.lsp --outdir dist
 
       # DWG 不是开放格式, 只能借助 LibreDWG 的 dwgwrite 做 DXF -> DWG(r2000)。
-      # 该步骤失败不阻塞 Release: 至少有 DXF/PDF, 或者后续用 CAD 另存 DWG。
+      # 编译一次后缓存二进制, 后续运行直接复用。
+      - name: Cache dwgwrite binary
+        id: dwgcache
+        uses: actions/cache@v4
+        with:
+          path: .dwg-bin
+          key: dwgwrite-0.13.3-${{ runner.os }}-${{ runner.arch }}-v2
+
       - name: Build LibreDWG (dwgwrite)
+        if: steps.dwgcache.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           set -o pipefail
           git clone --depth 1 --branch 0.13.3 \
             https://github.com/LibreDWG/libredwg.git .dwg-src \
             || git clone --depth 1 https://github.com/LibreDWG/libredwg.git .dwg-src
+          # 新版 gcc/glibc 会触发警告, 而项目把警告当错误; 先去掉源码里的 -Werror
+          grep -rl -- '-Werror' .dwg-src | xargs -r sed -i 's/-Werror[^ ")]*//g'
           cmake -S .dwg-src -B .dwg-src/build \
                 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-Wno-error -Wno-maybe-uninitialized -Wno-unused-function" \
+                -DCMAKE_C_FLAGS="-Wno-error -Wno-builtin-macro-redefined" \
                 -DBUILD_SHARED_LIBS=OFF 2>&1 | tee dist/dwg-build.log
           cmake --build .dwg-src/build -j"$(nproc)" --target dwgwrite 2>&1 \
             | tee -a dist/dwg-build.log
-          find .dwg-src/build -name dwgwrite -type f
+          mkdir -p .dwg-bin
+          cp "$(find .dwg-src/build -name dwgwrite -type f | head -1)" .dwg-bin/dwgwrite
+          .dwg-bin/dwgwrite --version
 
       - name: Convert DXF to DWG
         continue-on-error: true
         run: |
-          DWGWRITE=$(find .dwg-src/build -name dwgwrite -type f | head -1)
-          echo "dwgwrite = $DWGWRITE" | tee dist/dwg-convert.log
-          "$DWGWRITE" --help 2>&1 | head -20 | tee -a dist/dwg-convert.log || true
-          "$DWGWRITE" -y -o dist/catbox.dwg dist/catbox.dxf 2>&1 | tee -a dist/dwg-convert.log
+          ls -l .dwg-bin || true
+          .dwg-bin/dwgwrite -y -o dist/catbox.dwg dist/catbox.dxf 2>&1 \
+            | tee dist/dwg-convert.log || true
           ls -l dist
+          file dist/catbox.dwg || true
 
       - name: Compose release notes
         run: |
@@ -78,15 +90,15 @@ jobs:
             echo '- `catbox.dwg` — LibreDWG 转换的 DWG (AutoCAD 2000 格式, 若打不开请用 DXF)'
             echo ''
             if [ -s dist/catbox.dwg ]; then
-              echo '**DWG: OK**'
+              echo "**DWG: OK** ($(stat -c%s dist/catbox.dwg) bytes)"
             else
               echo '**DWG: 本次未生成** (见下方日志; 可用 CAD 打开 DXF 另存为 DWG)'
             fi
             echo ''
             echo '```'
-            tail -n 25 dist/dwg-convert.log 2>/dev/null || echo '(no convert log)'
+            tail -n 20 dist/dwg-convert.log 2>/dev/null || echo '(no convert log)'
             echo '--- build log tail ---'
-            tail -n 15 dist/dwg-build.log 2>/dev/null || echo '(no build log)'
+            tail -n 12 dist/dwg-build.log 2>/dev/null || echo '(no build log, cache hit)'
             echo '```'
           } > dist/body.md
 
